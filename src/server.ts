@@ -81,6 +81,23 @@ export function createServer() {
     return res.status(202).json({ bookingId: booking.id, status: booking.status });
   });
 
+  // ── GET /bookings/:id/timeline ───────────────────────────────────────────────
+  app.get('/bookings/:id/timeline', (req: Request, res: Response) => {
+    const id = req.params.id ?? '';
+    const booking = store.getBooking(id);
+    if (!booking) {
+      return res.status(404).json({ error: `unknown booking ${id}` });
+    }
+    return res.status(200).json({
+      bookingId: booking.id,
+      status: booking.status,
+      holdId: booking.holdId,
+      chargeId: booking.chargeId,
+      failureReason: booking.failureReason,
+      timeline: store.getTimeline(booking.id) ?? [],
+    });
+  });
+
   return app;
 }
 
