@@ -1,28 +1,28 @@
 import { randomUUID } from 'node:crypto';
-import type { Hold, InventoryProvider } from '../types.js';
-import { baseKeyOf, getDirectives } from './failRegistry.js';
+import type { FailMode, Hold, InventoryProvider } from '../types.js';
+import { ProviderError, applyPreEffectFailure } from './failures.js';
 
 // Mock inventory provider.
-// Idempotency layer #3: hold() is idempotent on idempotencyKey — a repeated
-// call with the same key returns the same Hold instead of creating a new one.
+// Idempotency: hold() is idempotent on idempotencyKey — a repeated call with the
+// same key returns the same Hold instead of creating a new one. This is what
+// makes a retry after `lost-response` safe (no double-hold).
 
 const HOLD_TTL_MS = 15 * 60 * 1000;
 
 export class MockInventoryProvider implements InventoryProvider {
   private byKey = new Map<string, Hold>();
   private byId = new Map<string, Hold>();
-  // Remember which base key minted each hold so consume() can resolve directives.
-  private baseKeyByHoldId = new Map<string, string>();
 
-  async hold(offerId: string, idempotencyKey: string): Promise<Hold> {
-    // Dedup: same key => same hold.
+  // `failMode` is an additive optional arg used only for demo failure injection;
+  // the method still satisfies InventoryProvider.hold.
+  async hold(offerId: string, idempotencyKey: string, failMode?: FailMode): Promise<Hold> {
+    // Dedup first: a retry with the same key returns the original hold and never
+    // re-applies the injected failure.
     const existing = this.byKey.get(idempotencyKey);
     if (existing) return existing;
 
-    const directives = getDirectives(baseKeyOf(idempotencyKey));
-    if (directives.hold === 'fail') {
-      throw new Error(`inventory.hold failed (injected) for offer ${offerId}`);
-    }
+    // 5xx / timeout: fail before creating anything.
+    applyPreEffectFailure('inventory.hold', failMode);
 
     const hold: Hold = {
       holdId: `hold_${randomUUID()}`,
@@ -32,7 +32,11 @@ export class MockInventoryProvider implements InventoryProvider {
     };
     this.byKey.set(idempotencyKey, hold);
     this.byId.set(hold.holdId, hold);
-    this.baseKeyByHoldId.set(hold.holdId, baseKeyOf(idempotencyKey));
+
+    // lost-response: the hold WAS created above, but the caller never sees it.
+    if (failMode === 'lost-response') {
+      throw new ProviderError('lost-response', 'inventory.hold: response lost after hold created');
+    }
     return hold;
   }
 
@@ -45,7 +49,7 @@ export class MockInventoryProvider implements InventoryProvider {
     hold.status = 'released';
   }
 
-  async consume(holdId: string): Promise<void> {
+  async consume(holdId: string, failMode?: FailMode): Promise<void> {
     const hold = this.byId.get(holdId);
     if (!hold) throw new Error(`unknown hold ${holdId}`);
     if (hold.status === 'consumed') return; // already consumed => idempotent success
@@ -53,12 +57,12 @@ export class MockInventoryProvider implements InventoryProvider {
       throw new Error(`cannot consume released hold ${holdId}`);
     }
 
-    const baseKey = this.baseKeyByHoldId.get(holdId);
-    const directives = baseKey ? getDirectives(baseKey) : {};
-    if (directives.consume === 'fail') {
-      throw new Error(`inventory.consume failed (injected) for hold ${holdId}`);
-    }
+    applyPreEffectFailure('inventory.consume', failMode);
 
     hold.status = 'consumed';
+
+    if (failMode === 'lost-response') {
+      throw new ProviderError('lost-response', 'inventory.consume: response lost after consume');
+    }
   }
 }

@@ -27,14 +27,21 @@ export interface PaymentProvider {
 }
 
 // ── Failure injection (demo only) ───────────────────────────────────────────
-// Driven by the `X-Fail-Mode` request header. Comma-separated directives of the
-// form `<step>:<mode>`, e.g. "charge:fail" or "hold:fail,charge:pending".
-// Carried through the Inngest event into the workflow, then looked up by the
-// mock providers via a side-channel registry so the provider signatures above
-// stay exactly as specified by the contract.
+// Driven by step-scoped request headers: `hold-fail`, `charge-fail`,
+// `consume-fail`. Each value is one of the FailModes below. The mode is carried
+// through the Inngest event and passed as an extra optional argument to the
+// matching provider call. The optional param is additive, so the provider
+// classes still satisfy the given interface signatures.
+//
+//   '5xx'           transient server error — throws, NO side effect happened.
+//   'timeout'       request times out      — throws, NO side effect happened.
+//   'lost-response' the side effect DID happen, but the caller never saw the
+//                   response (throws AFTER mutating state). A retry with the
+//                   same idempotency key returns the original record — proving
+//                   we never double-hold / double-charge.
 
 export type FailStep = 'hold' | 'charge' | 'consume';
-export type FailMode = 'fail' | 'pending';
+export type FailMode = '5xx' | 'timeout' | 'lost-response';
 
 export type FailDirectives = Partial<Record<FailStep, FailMode>>;
 

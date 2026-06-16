@@ -1,46 +1,50 @@
 import { randomUUID } from 'node:crypto';
-import type { Charge, PaymentProvider } from '../types.js';
-import { baseKeyOf, getDirectives } from './failRegistry.js';
+import type { Charge, FailMode, PaymentProvider } from '../types.js';
+import { ProviderError, applyPreEffectFailure } from './failures.js';
 
 // Mock payment provider.
-// Idempotency layer #3: charge() is idempotent on idempotencyKey — a repeated
-// call returns the original Charge, so a retry never double-charges. This is
-// what makes the ambiguous "did the charge land?" quadrant safe to retry.
+// Idempotency: charge() is idempotent on idempotencyKey — a repeated call
+// returns the original Charge, so a retry never double-charges. This is what
+// makes recovery from `lost-response` safe.
 
 export class MockPaymentProvider implements PaymentProvider {
   private byKey = new Map<string, Charge>();
   private byId = new Map<string, Charge>();
 
-  async charge(amountCents: number, currency: string, idempotencyKey: string): Promise<Charge> {
+  // `failMode` is an additive optional arg for demo failure injection; the
+  // method still satisfies PaymentProvider.charge.
+  async charge(
+    amountCents: number,
+    currency: string,
+    idempotencyKey: string,
+    failMode?: FailMode,
+  ): Promise<Charge> {
     const existing = this.byKey.get(idempotencyKey);
-    if (existing) return existing;
+    if (existing) return existing; // dedup => retry returns original, no double charge
 
-    const directives = getDirectives(baseKeyOf(idempotencyKey));
-
-    // `charge:fail` => throw (caller treats as a hard failure -> compensate).
-    if (directives.charge === 'fail') {
-      throw new Error('payment.charge failed (injected)');
-    }
+    // 5xx / timeout: fail before any money moves.
+    applyPreEffectFailure('payment.charge', failMode);
 
     const charge: Charge = {
       chargeId: `chg_${randomUUID()}`,
       amountCents,
       currency,
-      // `charge:pending` => succeed-but-ambiguous; the workflow treats non-
-      // 'succeeded' as not-yet-charged and compensates by refunding (refund of a
-      // pending charge is safe & idempotent in this mock).
-      status: directives.charge === 'pending' ? 'pending' : 'succeeded',
+      status: 'succeeded',
       idempotencyKey,
     };
     this.byKey.set(idempotencyKey, charge);
     this.byId.set(charge.chargeId, charge);
+
+    // lost-response: the charge succeeded above, but the caller never sees it.
+    if (failMode === 'lost-response') {
+      throw new ProviderError('lost-response', 'payment.charge: response lost after charge succeeded');
+    }
     return charge;
   }
 
   async refund(chargeId: string): Promise<void> {
     const charge = this.byId.get(chargeId);
     if (!charge) return; // unknown charge => no-op (idempotent)
-    // Mark as failed to represent "no longer a live charge". Idempotent.
-    charge.status = 'failed';
+    charge.status = 'failed'; // represents "no longer a live charge"; idempotent
   }
 }
