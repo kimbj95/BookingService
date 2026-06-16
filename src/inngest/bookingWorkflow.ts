@@ -41,6 +41,12 @@ export const bookingWorkflow = inngest.createFunction(
     const chargeKey = `${idempotencyKey}:charge`;
     const attemptNo = attempt + 1;
 
+    // The error Inngest re-throws into the function body after retries are
+    // exhausted is a deserialized copy, so `instanceof ProviderError` is false
+    // there. Capture the precise kind inside the step (where the original error
+    // is in scope) so the terminal failureReason stays accurate.
+    let failKind = 'error';
+
     // ── 1) HOLD INVENTORY ────────────────────────────────────────────────────
     let hold;
     try {
@@ -52,14 +58,15 @@ export const bookingWorkflow = inngest.createFunction(
           record(bookingId, 'hold_succeeded', 'succeeded', { holdId: h.holdId });
           return h;
         } catch (e) {
-          record(bookingId, 'hold_failed', 'failed', { kind: kindOf(e), attempt: attemptNo, error: msg(e) });
+          failKind = kindOf(e);
+          record(bookingId, 'hold_failed', 'failed', { kind: failKind, attempt: attemptNo, error: msg(e) });
           throw e;
         }
       });
-    } catch (e) {
+    } catch {
       // Quadrant: not charged, not booked. Nothing was held -> no compensation.
       await step.run('finalize-hold-failed', async () => {
-        store.updateBooking(bookingId, { status: 'failed', failureReason: `hold_failed:${kindOf(e)}` });
+        store.updateBooking(bookingId, { status: 'failed', failureReason: `hold_failed:${failKind}` });
         record(bookingId, 'booking_failed', 'info', { reason: 'hold_failed' });
       });
       return { status: 'failed', reason: 'hold_failed' };
@@ -76,11 +83,12 @@ export const bookingWorkflow = inngest.createFunction(
           record(bookingId, 'charge_succeeded', 'succeeded', { chargeId: c.chargeId });
           return c;
         } catch (e) {
-          record(bookingId, 'charge_failed', 'failed', { kind: kindOf(e), attempt: attemptNo, error: msg(e) });
+          failKind = kindOf(e);
+          record(bookingId, 'charge_failed', 'failed', { kind: failKind, attempt: attemptNo, error: msg(e) });
           throw e;
         }
       });
-    } catch (e) {
+    } catch {
       // Quadrant: not charged, but inventory is held -> compensate by releasing.
       await step.run('compensate-release-after-charge', async () => {
         record(bookingId, 'release_attempted', 'attempted', { holdId: hold.holdId });
@@ -88,7 +96,7 @@ export const bookingWorkflow = inngest.createFunction(
         record(bookingId, 'release_succeeded', 'succeeded', { holdId: hold.holdId });
       });
       await step.run('finalize-charge-failed', async () => {
-        store.updateBooking(bookingId, { status: 'failed', failureReason: `charge_failed:${kindOf(e)}` });
+        store.updateBooking(bookingId, { status: 'failed', failureReason: `charge_failed:${failKind}` });
         record(bookingId, 'booking_failed', 'info', { reason: 'charge_failed' });
       });
       return { status: 'failed', reason: 'charge_failed' };
@@ -102,11 +110,12 @@ export const bookingWorkflow = inngest.createFunction(
           await inventory.consume(hold.holdId, fail?.consume);
           record(bookingId, 'consume_succeeded', 'succeeded', { holdId: hold.holdId });
         } catch (e) {
-          record(bookingId, 'consume_failed', 'failed', { kind: kindOf(e), attempt: attemptNo, error: msg(e) });
+          failKind = kindOf(e);
+          record(bookingId, 'consume_failed', 'failed', { kind: failKind, attempt: attemptNo, error: msg(e) });
           throw e;
         }
       });
-    } catch (e) {
+    } catch {
       // Quadrant: charged but NOT booked -> refund the charge AND release the hold.
       await step.run('compensate-refund', async () => {
         record(bookingId, 'refund_attempted', 'attempted', { chargeId: charge.chargeId });
@@ -119,7 +128,7 @@ export const bookingWorkflow = inngest.createFunction(
         record(bookingId, 'release_succeeded', 'succeeded', { holdId: hold.holdId });
       });
       await step.run('finalize-consume-failed', async () => {
-        store.updateBooking(bookingId, { status: 'failed', failureReason: `consume_failed:${kindOf(e)}` });
+        store.updateBooking(bookingId, { status: 'failed', failureReason: `consume_failed:${failKind}` });
         record(bookingId, 'booking_failed', 'info', { reason: 'consume_failed' });
       });
       return { status: 'failed', reason: 'consume_failed' };
