@@ -109,7 +109,7 @@ I planned before diving in. Since it was my first time with Inngest, I spent an 
 Throughout, I stayed in tight control: I made each design decision myself (HTTP framework, 202-vs-sync, where idempotency lives, the failure-injection mechanism, etc) and had the agent implement one piece at a time, reviewing each before moving on.
 
 ### Reviewed by hand vs trusted
-I manually verified the failure scenarios as curl request/response pairs during development. Near the end, although I found the missing test cases (concurrent POST calls) and could add it, I ran out of time and trusted the agent's test assertions without auditing each one as closely as I'd like.
+I manually verified the failure scenarios as curl request/response pairs during development. Manually verified all test cases, found one missing one (concurrent POST calls) and added it. Near the end, I ran out of time and trusted the agent's test assertions without auditing each one as closely as I'd like.
 Shipped knowingly unverified: the terminal failureReason reports :error instead of the precise kind (e.g. :5xx). Deferred the fix for time.
 
 ### Where the runtime doesn't help
